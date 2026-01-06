@@ -12,3 +12,31 @@ endif()
 option(T2T_WITH_DPDK "Build the DPDK poll-mode transport (Linux)" OFF)
 option(T2T_NATIVE "Optimise for the build machine's CPU" ON)
 
+add_library(t2t_core STATIC
+  src/common/clock.cpp
+)
+
+target_include_directories(t2t_core PUBLIC include)
+target_compile_options(t2t_core PUBLIC -Wall -Wextra -Wpedantic -fno-strict-aliasing)
+
+if(T2T_NATIVE)
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag(-march=native T2T_HAS_MARCH_NATIVE)
+  if(T2T_HAS_MARCH_NATIVE)
+    target_compile_options(t2t_core PUBLIC -march=native)
+  endif()
+endif()
+
+find_package(Threads REQUIRED)
+target_link_libraries(t2t_core PUBLIC Threads::Threads)
+if(UNIX AND NOT APPLE)
+  target_link_libraries(t2t_core PUBLIC rt)
+endif()
+
+if(T2T_WITH_DPDK)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(DPDK REQUIRED IMPORTED_TARGET libdpdk)
+  target_compile_definitions(t2t_core PUBLIC T2T_WITH_DPDK)
+  target_link_libraries(t2t_core PUBLIC PkgConfig::DPDK)
+endif()
+
