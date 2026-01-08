@@ -14,6 +14,7 @@ option(T2T_NATIVE "Optimise for the build machine's CPU" ON)
 
 add_library(t2t_core STATIC
   src/common/clock.cpp
+  src/common/histogram.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
