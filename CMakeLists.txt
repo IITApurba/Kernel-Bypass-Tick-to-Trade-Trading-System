@@ -16,6 +16,7 @@ add_library(t2t_core STATIC
   src/common/clock.cpp
   src/common/config.cpp
   src/common/histogram.cpp
+  src/common/log.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
