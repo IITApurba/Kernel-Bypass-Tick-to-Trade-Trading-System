@@ -17,6 +17,7 @@ add_library(t2t_core STATIC
   src/common/config.cpp
   src/common/histogram.cpp
   src/common/log.cpp
+  src/sys/affinity.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
