@@ -18,6 +18,8 @@ add_library(t2t_core STATIC
   src/common/histogram.cpp
   src/common/log.cpp
   src/sys/affinity.cpp
+  src/sys/huge_pages.cpp
+  src/sys/shm.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
