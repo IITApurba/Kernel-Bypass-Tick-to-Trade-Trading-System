@@ -20,6 +20,7 @@ add_library(t2t_core STATIC
   src/sys/affinity.cpp
   src/sys/huge_pages.cpp
   src/sys/shm.cpp
+  src/net/shm_port.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
