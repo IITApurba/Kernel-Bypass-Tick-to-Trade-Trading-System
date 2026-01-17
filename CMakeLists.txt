@@ -21,6 +21,7 @@ add_library(t2t_core STATIC
   src/sys/huge_pages.cpp
   src/sys/shm.cpp
   src/net/shm_port.cpp
+  src/net/udp_port.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
