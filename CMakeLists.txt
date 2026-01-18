@@ -20,6 +20,7 @@ add_library(t2t_core STATIC
   src/sys/affinity.cpp
   src/sys/huge_pages.cpp
   src/sys/shm.cpp
+  src/net/headers.cpp
   src/net/shm_port.cpp
   src/net/udp_port.cpp
 )
