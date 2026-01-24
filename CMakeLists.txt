@@ -25,6 +25,7 @@ add_library(t2t_core STATIC
   src/net/port_factory.cpp
   src/net/shm_port.cpp
   src/net/udp_port.cpp
+  src/proto/itch_encoder.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
