@@ -26,6 +26,7 @@ add_library(t2t_core STATIC
   src/net/shm_port.cpp
   src/net/udp_port.cpp
   src/proto/itch_encoder.cpp
+  src/proto/ouch.cpp
   src/proto/snapshot.cpp
 )
 
