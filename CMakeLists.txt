@@ -28,6 +28,7 @@ add_library(t2t_core STATIC
   src/proto/itch_encoder.cpp
   src/proto/ouch.cpp
   src/proto/snapshot.cpp
+  src/proto/soup.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
