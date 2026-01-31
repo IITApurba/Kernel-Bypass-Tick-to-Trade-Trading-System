@@ -31,6 +31,7 @@ add_library(t2t_core STATIC
   src/proto/snapshot.cpp
   src/proto/soup.cpp
   src/book/order_map.cpp
+  src/book/price_ladder.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
