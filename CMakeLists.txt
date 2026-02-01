@@ -30,6 +30,7 @@ add_library(t2t_core STATIC
   src/proto/ouch.cpp
   src/proto/snapshot.cpp
   src/proto/soup.cpp
+  src/book/book_manager.cpp
   src/book/order_map.cpp
   src/book/price_ladder.cpp
 )
