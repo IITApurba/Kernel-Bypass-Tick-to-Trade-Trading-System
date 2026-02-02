@@ -33,6 +33,7 @@ add_library(t2t_core STATIC
   src/book/book_manager.cpp
   src/book/order_map.cpp
   src/book/price_ladder.cpp
+  src/feed/arbitrator.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
