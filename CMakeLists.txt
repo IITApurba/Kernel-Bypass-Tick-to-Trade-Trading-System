@@ -35,6 +35,7 @@ add_library(t2t_core STATIC
   src/book/price_ladder.cpp
   src/feed/arbitrator.cpp
   src/feed/feed_handler.cpp
+  src/strategy/strategy.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
