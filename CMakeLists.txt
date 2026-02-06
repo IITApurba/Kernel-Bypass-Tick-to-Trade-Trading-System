@@ -36,6 +36,7 @@ add_library(t2t_core STATIC
   src/feed/arbitrator.cpp
   src/feed/feed_handler.cpp
   src/strategy/strategy.cpp
+  src/risk/risk.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
