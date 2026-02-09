@@ -37,6 +37,7 @@ add_library(t2t_core STATIC
   src/feed/feed_handler.cpp
   src/strategy/strategy.cpp
   src/risk/risk.cpp
+  src/order/drop_copy.cpp
   src/order/order_manager.cpp
 )
 
