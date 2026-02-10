@@ -39,6 +39,8 @@ add_library(t2t_core STATIC
   src/risk/risk.cpp
   src/order/drop_copy.cpp
   src/order/order_manager.cpp
+  src/engine/options.cpp
+  src/engine/pipeline.cpp
 )
 
 target_include_directories(t2t_core PUBLIC include)
