@@ -41,6 +41,7 @@ add_library(t2t_core STATIC
   src/order/order_manager.cpp
   src/engine/options.cpp
   src/engine/pipeline.cpp
+  src/sim/exchange.cpp
   src/sim/market_gen.cpp
 )
 
