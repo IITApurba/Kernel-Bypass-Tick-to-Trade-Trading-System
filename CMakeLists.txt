@@ -69,3 +69,8 @@ if(T2T_WITH_DPDK)
   target_link_libraries(t2t_core PUBLIC PkgConfig::DPDK)
 endif()
 
+add_executable(t2t_engine apps/t2t_engine.cpp)
+add_executable(t2t_exchange apps/exchange_sim.cpp)
+foreach(app t2t_engine t2t_exchange)
+  target_link_libraries(${app} PRIVATE t2t_core)
+endforeach()
