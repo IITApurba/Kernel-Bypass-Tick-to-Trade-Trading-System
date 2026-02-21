@@ -25,6 +25,7 @@ add_library(t2t_core STATIC
   src/net/port_factory.cpp
   src/net/shm_port.cpp
   src/net/tcp.cpp
+  src/session/soup_session.cpp
   src/net/udp_port.cpp
   src/proto/fix.cpp
   src/proto/itch_encoder.cpp
