@@ -60,4 +60,40 @@ bool parse_udp_frame(const std::byte* frame, std::size_t length, UdpView& out) n
     return true;
 }
 
+std::size_t write_tcp_headers(std::byte* frame, const FlowSpec& flow,
+                              std::size_t segment_length) noexcept {
+    // Build the IPv4 frame, then turn it into protocol 6 and checksum the segment
+    // that the caller has already placed after the IP header.
+    write_udp_headers(frame, flow, 0);
+    std::byte* ip = frame + kEthHeader;
+    be::store16(ip + 2, static_cast<std::uint16_t>(kIpHeader + segment_length));
+    ip[9] = std::byte{kProtocolTcp};
+    be::store16(ip + 10, 0);
+    be::store16(ip + 10, ipv4_checksum(ip, kIpHeader));
+
+    std::byte* tcp = ip + kIpHeader;
+    be::store16(tcp + 16, 0);
+    std::uint32_t sum = kProtocolTcp + static_cast<std::uint32_t>(segment_length);
+    for (std::size_t i = 12; i < kIpHeader; i += 2) sum += be::load16(ip + i);
+    for (std::size_t i = 0; i + 1 < segment_length; i += 2) sum += be::load16(tcp + i);
+    if (segment_length & 1)
+        sum += std::to_integer<std::uint32_t>(tcp[segment_length - 1]) << 8;
+    while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+    be::store16(tcp + 16, static_cast<std::uint16_t>(~sum));
+    return kEthHeader + kIpHeader + segment_length;
+}
+
+bool parse_tcp_frame(const std::byte* frame, std::size_t length, TcpView& out) noexcept {
+    if (length < kEthHeader + kIpHeader || be::load16(frame + 12) != kEtherTypeIpv4) return false;
+    const std::byte* ip = frame + kEthHeader;
+    const std::size_t ihl = (std::to_integer<unsigned>(ip[0]) & 0x0f) * 4u;
+    const std::size_t total = be::load16(ip + 2);
+    if (std::to_integer<std::uint8_t>(ip[9]) != kProtocolTcp || ihl < kIpHeader || total < ihl ||
+        kEthHeader + total > length || (be::load16(ip + 6) & 0x3fff))
+        return false;
+    out.segment = ip + ihl;
+    out.length = total - ihl;
+    return true;
+}
+
 }  // namespace t2t::net

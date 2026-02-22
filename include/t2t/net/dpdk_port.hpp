@@ -21,6 +21,7 @@ struct DpdkOptions {
     std::uint16_t port_id = 0;
     std::uint16_t base_port = 31000;
     FlowSpec flow;  ///< addresses used for transmitted frames
+    Channel tcp_rx_channel = Channel::OrderReply;  ///< channel reported for TCP frames
 };
 
 class DpdkPort final : public Port {

@@ -8,6 +8,9 @@
 #include <rte_lcore.h>
 #include <rte_mbuf.h>
 
+#include <pthread.h>
+#include <sched.h>
+
 #include <cstring>
 
 #include "t2t/common/clock.hpp"
@@ -28,7 +31,11 @@ bool init_eal(const std::vector<std::string>& args, std::string* error) {
     if (storage.empty()) storage.push_back("t2t");
     std::vector<char*> argv;
     for (auto& a : storage) argv.push_back(a.data());
-    if (rte_eal_init(static_cast<int>(argv.size()), argv.data()) < 0) {
+    cpu_set_t affinity;
+    pthread_getaffinity_np(pthread_self(), sizeof affinity, &affinity);
+    const int rc = rte_eal_init(static_cast<int>(argv.size()), argv.data());
+    pthread_setaffinity_np(pthread_self(), sizeof affinity, &affinity);
+    if (rc < 0) {
         if (error) *error = std::string("rte_eal_init: ") + rte_strerror(rte_errno);
         return false;
     }
@@ -84,18 +91,25 @@ std::size_t DpdkPort::rx_burst(Datagram* out, std::size_t max) noexcept {
     const Cycles now = rdcycles();
     std::size_t n = 0;
     for (std::uint16_t i = 0; i < got; ++i) {
-        UdpView view;
         const auto* frame = rte_pktmbuf_mtod(bufs[i], const std::byte*);
-        const unsigned channel_count = static_cast<unsigned>(Channel::Count);
-        if (!parse_udp_frame(frame, rte_pktmbuf_data_len(bufs[i]), view) ||
-            view.dst_port < options_.base_port ||
-            view.dst_port >= options_.base_port + channel_count) {
+        const std::size_t size = rte_pktmbuf_data_len(bufs[i]);
+        const unsigned channels = static_cast<unsigned>(Channel::Count);
+        UdpView udp;
+        TcpView tcp;
+        Datagram d;
+        if (parse_tcp_frame(frame, size, tcp)) {
+            d = Datagram{tcp.segment, static_cast<std::uint16_t>(tcp.length),
+                         options_.tcp_rx_channel, now};
+        } else if (parse_udp_frame(frame, size, udp) && udp.dst_port >= options_.base_port &&
+                   udp.dst_port < options_.base_port + channels) {
+            d = Datagram{udp.payload, static_cast<std::uint16_t>(udp.length),
+                         static_cast<Channel>(udp.dst_port - options_.base_port), now};
+        } else {
             rte_pktmbuf_free(bufs[i]);
             continue;
         }
         held_[held_count_++] = bufs[i];
-        out[n++] = Datagram{view.payload, static_cast<std::uint16_t>(view.length),
-                            static_cast<Channel>(view.dst_port - options_.base_port), now};
+        out[n++] = d;
     }
     return n;
 }
@@ -109,17 +123,23 @@ bool DpdkPort::send(Channel channel, const void* data, std::size_t length) noexc
     if (length > kMaxDatagram) return false;
     rte_mbuf* m = rte_pktmbuf_alloc(pool_);
     if (!m) return false;
-    char* frame = rte_pktmbuf_append(m, static_cast<std::uint16_t>(kFrameOverhead + length));
+    const bool stream = channel == Channel::OrderEntry || channel == Channel::OrderReply;
+    const std::size_t overhead = stream ? kEthHeader + kIpHeader : kFrameOverhead;
+    char* frame = rte_pktmbuf_append(m, static_cast<std::uint16_t>(overhead + length));
     if (!frame) {
         rte_pktmbuf_free(m);
         return false;
     }
-    FlowSpec flow = options_.flow;
-    flow.src_port = flow.dst_port =
-        static_cast<std::uint16_t>(options_.base_port + static_cast<std::uint16_t>(channel));
     auto* bytes = reinterpret_cast<std::byte*>(frame);
-    write_udp_headers(bytes, flow, length);
-    std::memcpy(bytes + kFrameOverhead, data, length);
+    std::memcpy(bytes + overhead, data, length);
+    FlowSpec flow = options_.flow;
+    if (stream) {
+        write_tcp_headers(bytes, flow, length);
+    } else {
+        flow.src_port = flow.dst_port =
+            static_cast<std::uint16_t>(options_.base_port + static_cast<std::uint16_t>(channel));
+        write_udp_headers(bytes, flow, length);
+    }
     if (rte_eth_tx_burst(options_.port_id, 0, &m, 1) != 1) {
         rte_pktmbuf_free(m);
         return false;

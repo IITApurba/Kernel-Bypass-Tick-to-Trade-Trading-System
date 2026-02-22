@@ -1,3 +1,4 @@
+#include <sstream>
 #include <utility>
 
 #include "t2t/net/port.hpp"
@@ -35,7 +36,12 @@ std::unique_ptr<Port> make_port(const Config& config, PortKind kind, PortRole ro
 #if defined(T2T_WITH_DPDK)
     if (transport == "dpdk") {
         DpdkOptions options;
-        options.eal_args = config.get_list("dpdk.eal_args");
+        // EAL arguments contain commas, so they are separated by spaces.
+        std::istringstream args(config.get_string(
+            role == PortRole::Trader ? "dpdk.engine_args" : "dpdk.exchange_args", ""));
+        for (std::string a; args >> a;) options.eal_args.push_back(a);
+        options.tcp_rx_channel =
+            role == PortRole::Trader ? Channel::OrderReply : Channel::OrderEntry;
         options.port_id = static_cast<std::uint16_t>(
             config.get_int(market ? "dpdk.md_port" : "dpdk.oe_port", market ? 0 : 1));
         options.base_port = static_cast<std::uint16_t>(config.get_int("udp.base_port", 31000));
