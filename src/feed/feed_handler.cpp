@@ -156,6 +156,9 @@ void FeedHandler::on_snapshot(const net::Datagram& d) noexcept {
                 snapshot_active_ = true;
             } else if (!snapshot_active_) {
                 return;
+            } else if (len != 0 && std::to_integer<char>(msg[0]) == 'R') {
+                proto::itch::Event directory;
+                if (proto::itch::decode(msg, len, directory)) books_.apply(directory);
             } else if (proto::decode(msg, len, order)) {
                 books_.insert(order.locate, order.ref, order.side, order.shares, order.price);
                 ++snapshot_orders_;

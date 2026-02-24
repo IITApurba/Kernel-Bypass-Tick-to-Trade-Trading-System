@@ -1,7 +1,7 @@
 #pragma once
 // Snapshot recovery protocol. A snapshot is a MoldUDP64 stream on the snapshot
 // channel with its own sequence numbering:
-//   Begin, Order*, End
+//   Begin, StockDirectory* (ITCH 'R'), Order*, End
 // `last_sequence` is the incremental sequence number the image includes.
 
 #include <cstddef>
