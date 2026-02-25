@@ -5,12 +5,10 @@
 #include "t2t/common/clock.hpp"
 #include "t2t/common/compiler.hpp"
 #include "t2t/proto/snapshot.hpp"
-#include "t2t/proto/soup.hpp"
 
 namespace t2t::sim {
 
 namespace ouch = proto::ouch;
-namespace soup = proto::soup;
 using net::Channel;
 
 ExchangeOptions ExchangeOptions::from_config(const Config& c) {
@@ -41,7 +39,10 @@ bool Exchange::init(const Config& config, std::string* error) {
     if (!market_port_) return false;
     order_port_ =
         net::make_port(config, net::PortKind::OrderEntry, net::PortRole::Exchange, error);
-    return order_port_ != nullptr;
+    if (!order_port_) return false;
+    session_ = std::make_unique<session::SoupServer>(
+        *order_port_, static_cast<session::MessageHandler&>(*this));
+    return true;
 }
 
 void Exchange::send_line(Channel channel, double loss, std::uint64_t& dropped) {
@@ -108,7 +109,7 @@ void Exchange::begin_snapshot(std::uint32_t request_id) {
         sequence += p.count();
         p.reset("T2TSNAP001", sequence);
     };
-    std::byte message[32];
+    std::byte message[proto::itch::kMaxEncoded];
     auto append = [&](std::uint16_t length) {
         if (!p.append(message, length)) {
             flush();
@@ -118,6 +119,13 @@ void Exchange::begin_snapshot(std::uint32_t request_id) {
 
     const auto count = static_cast<std::uint32_t>(books.live_orders());
     append(proto::encode(message, proto::SnapshotBegin{last, count, request_id}));
+    // Symbol directory first, so a late joiner can address orders.
+    for (std::size_t i = 1; i <= books.symbols(); ++i) {
+        const auto locate = static_cast<Locate>(i);
+        char stock[8];
+        market_.symbol(locate, stock);
+        append(proto::itch::encode_stock_directory(message, locate, market_.now(), stock));
+    }
     books.orders().for_each([&](const book::OrderEntry& o) {
         append(proto::encode(
             message, proto::SnapshotOrder{o.locate, o.ref, o.side, o.qty, o.price}));
@@ -152,67 +160,64 @@ void Exchange::serve_requests() {
 
 void Exchange::reply(const ouch::Reply& r) {
     std::byte message[ouch::kMaxMessage];
-    std::byte packet[8 + soup::kHeader + ouch::kMaxMessage];
-    const std::uint16_t length = ouch::encode(message, r);
-    be::store64(packet, reply_sequence_++);
-    const std::size_t size =
-        soup::frame(packet + 8, soup::PacketType::SequencedData, message, length);
-    order_port_->send(Channel::OrderReply, packet, size + 8);
+    session_->publish(message, ouch::encode(message, r));
 }
 
 void Exchange::serve_orders() {
     net::Datagram burst[net::kMaxBurst];
+    const Cycles now = rdcycles();
     const std::size_t n = order_port_->rx_burst(burst, net::kMaxBurst);
-    for (std::size_t i = 0; i < n; ++i) {
-        soup::Packet p;
-        if (soup::parse(burst[i].data, burst[i].length, p) == 0) continue;
-        ouch::EnterOrder enter;
-        if (!ouch::decode(p.payload, p.length, enter)) continue;
-        ++stats_.orders;
-
-        ouch::Reply r;
-        r.timestamp = market_.now();
-        r.id = enter.id;
-        r.side = enter.side;
-        r.price = enter.price;
-        const Locate locate = market_.locate_of(enter.stock);
-        if (locate == 0 || enter.shares == 0) {
-            r.type = ouch::ReplyType::Rejected;
-            r.reason = locate == 0 ? 'S' : 'Z';
-            reply(r);
-            continue;
-        }
-        r.type = ouch::ReplyType::Accepted;
-        r.shares = enter.shares;
-        r.order_ref = next_order_ref_++;
-        reply(r);
-
-        // Immediate-or-cancel against the displayed quantity at the touch. The
-        // simulated fill does not consume the published book.
-        const auto top = market_.books().book(locate)->top();
-        const bool buy = enter.side == Side::Buy;
-        const Price touch = buy ? top.ask : top.bid;
-        const Qty available = buy ? top.ask_qty : top.bid_qty;
-        const bool marketable =
-            touch != kInvalidPrice && (buy ? enter.price >= touch : enter.price <= touch);
-        Qty filled = 0;
-        if (marketable) {
-            filled = enter.shares < available ? enter.shares : available;
-            r.type = ouch::ReplyType::Executed;
-            r.shares = filled;
-            r.price = touch;
-            r.match = next_match_++;
-            reply(r);
-            ++stats_.fills;
-        }
-        if (filled < enter.shares) {
-            r.type = ouch::ReplyType::Canceled;
-            r.shares = enter.shares - filled;
-            r.reason = 'I';
-            reply(r);
-        }
-    }
+    for (std::size_t i = 0; i < n; ++i) session_->on_segment(burst[i].data, burst[i].length, now);
     order_port_->release();
+    session_->poll(now);
+}
+
+void Exchange::on_message(const std::byte* data, std::size_t length) noexcept {
+    ouch::EnterOrder enter;
+    if (!ouch::decode(data, length, enter)) return;
+    ++stats_.orders;
+
+    ouch::Reply r;
+    r.timestamp = market_.now();
+    r.id = enter.id;
+    r.side = enter.side;
+    r.price = enter.price;
+    const Locate locate = market_.locate_of(enter.stock);
+    if (locate == 0 || enter.shares == 0) {
+        r.type = ouch::ReplyType::Rejected;
+        r.reason = locate == 0 ? 'S' : 'Z';
+        reply(r);
+        return;
+    }
+    r.type = ouch::ReplyType::Accepted;
+    r.shares = enter.shares;
+    r.order_ref = next_order_ref_++;
+    reply(r);
+
+    // Immediate-or-cancel against the displayed quantity at the touch. The
+    // simulated fill does not consume the published book.
+    const auto top = market_.books().book(locate)->top();
+    const bool buy = enter.side == Side::Buy;
+    const Price touch = buy ? top.ask : top.bid;
+    const Qty available = buy ? top.ask_qty : top.bid_qty;
+    const bool marketable =
+        touch != kInvalidPrice && (buy ? enter.price >= touch : enter.price <= touch);
+    Qty filled = 0;
+    if (marketable) {
+        filled = enter.shares < available ? enter.shares : available;
+        r.type = ouch::ReplyType::Executed;
+        r.shares = filled;
+        r.price = touch;
+        r.match = next_match_++;
+        reply(r);
+        ++stats_.fills;
+    }
+    if (filled < enter.shares) {
+        r.type = ouch::ReplyType::Canceled;
+        r.shares = enter.shares - filled;
+        r.reason = 'I';
+        reply(r);
+    }
 }
 
 void Exchange::run(const volatile bool& stop) {

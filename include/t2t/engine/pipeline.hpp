@@ -24,6 +24,7 @@
 #include "t2t/order/drop_copy.hpp"
 #include "t2t/order/order_manager.hpp"
 #include "t2t/risk/risk.hpp"
+#include "t2t/session/soup_session.hpp"
 #include "t2t/strategy/strategy.hpp"
 #include "t2t/sys/huge_pages.hpp"
 
@@ -50,7 +51,7 @@ struct EngineOptions {
     static EngineOptions from_config(const Config& config);
 };
 
-class Engine final : private feed::BookListener {
+class Engine final : private feed::BookListener, private session::MessageHandler {
 public:
     explicit Engine(const EngineOptions& options);
     ~Engine() override;
@@ -84,6 +85,8 @@ private:
     void on_book_update(Locate locate, const book::OrderBook& book, Nanos exchange_ts,
                         Cycles rx_tsc) noexcept override;
     void on_stale() noexcept override;
+    void on_message(const std::byte* data, std::size_t length) noexcept override;
+    void publish_report(const ExecReport& report) noexcept;
     void on_recovered() noexcept override;
 
     void run_feed();
@@ -103,6 +106,7 @@ private:
     std::unique_ptr<risk::RiskEngine> risk_;
     std::unique_ptr<order::OrderManager> orders_;
     order::DropCopy drop_copy_;
+    std::unique_ptr<session::SoupClient> session_;  // order thread
 
     // Symbol names are written by the feed thread during the directory phase
     // and read by the order thread only for symbols it has orders in.
@@ -116,7 +120,6 @@ private:
     Histogram order_rtt_;      // order thread
     std::uint64_t updates_dropped_ = 0;
     std::uint64_t intents_dropped_ = 0;
-    std::uint64_t order_gaps_ = 0;
 };
 
 }  // namespace t2t::engine

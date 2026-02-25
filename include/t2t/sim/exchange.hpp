@@ -14,6 +14,7 @@
 #include "t2t/net/port.hpp"
 #include "t2t/proto/moldudp64.hpp"
 #include "t2t/proto/ouch.hpp"
+#include "t2t/session/soup_session.hpp"
 #include "t2t/sim/market_gen.hpp"
 
 namespace t2t::sim {
@@ -40,7 +41,7 @@ struct ExchangeStats {
     std::uint64_t fills = 0;
 };
 
-class Exchange {
+class Exchange final : private session::MessageHandler {
 public:
     explicit Exchange(const ExchangeOptions& options);
 
@@ -66,16 +67,17 @@ private:
     void pump_snapshot();
     void serve_orders();
     void reply(const proto::ouch::Reply& r);
+    void on_message(const std::byte* data, std::size_t length) noexcept override;
 
     ExchangeOptions options_;
     MarketGenerator market_;
     std::unique_ptr<net::Port> market_port_;
     std::unique_ptr<net::Port> order_port_;
+    std::unique_ptr<session::SoupServer> session_;
     std::vector<Stored> history_;
     proto::MoldPacketBuilder packet_;
     std::mt19937_64 loss_rng_;
     SeqNum next_sequence_ = 1;
-    SeqNum reply_sequence_ = 1;
     std::uint64_t next_match_ = 1ULL << 40;
     OrderRef next_order_ref_ = 1ULL << 40;
 

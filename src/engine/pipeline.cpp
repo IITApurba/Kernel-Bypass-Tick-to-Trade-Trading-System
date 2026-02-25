@@ -31,6 +31,8 @@ bool Engine::init(const Config& config, std::string* error) {
     if (!market_port_) return false;
     order_port_ = net::make_port(config, net::PortKind::OrderEntry, net::PortRole::Trader, error);
     if (!order_port_) return false;
+    session_ = std::make_unique<session::SoupClient>(
+        *order_port_, static_cast<session::MessageHandler&>(*this));
 
     if (!options_.drop_copy_path.empty() && !drop_copy_.open(options_.drop_copy_path)) {
         if (error) *error = "cannot open drop copy file " + options_.drop_copy_path;
@@ -163,24 +165,33 @@ void Engine::run_risk() {
 
 // ---- order thread ----------------------------------------------------------
 
+void Engine::publish_report(const ExecReport& r) noexcept {
+    while (!(*queues_)->reports_to_risk.try_push(r) && running()) cpu_relax();
+    while (!(*queues_)->reports_to_signal.try_push(r) && running()) cpu_relax();
+    if (drop_copy_.is_open()) {
+        char stock[8];
+        std::memcpy(stock, books_->symbol(r.locate), sizeof stock);
+        drop_copy_.write(r, stock);
+    }
+}
+
+// Sequenced OUCH message from the exchange, delivered in order by SoupBinTCP.
+void Engine::on_message(const std::byte* data, std::size_t length) noexcept {
+    ouch::Reply reply;
+    ExecReport report;
+    if (ouch::decode(data, length, reply) && orders_->on_reply(reply, report))
+        publish_report(report);
+}
+
 void Engine::run_order() {
     setup_thread("t2t-order", options_.order_thread);
     std::byte message[ouch::kMaxMessage];
-    std::byte packet[ouch::kMaxMessage + soup::kHeader];
     net::Datagram burst[net::kMaxBurst];
-    SeqNum next_reply = 1;
-
-    auto publish = [this](const ExecReport& r) {
-        while (!(*queues_)->reports_to_risk.try_push(r) && running()) cpu_relax();
-        while (!(*queues_)->reports_to_signal.try_push(r) && running()) cpu_relax();
-        if (drop_copy_.is_open()) {
-            char stock[8];
-            std::memcpy(stock, books_->symbol(r.locate), sizeof stock);
-            drop_copy_.write(r, stock);
-        }
-    };
 
     while (running()) {
+        const Cycles now = rdcycles();
+        session_->poll(now);
+
         OrderCommand command;
         bool worked = false;
         if ((*queues_)->commands.try_pop(command)) {
@@ -192,42 +203,23 @@ void Engine::run_order() {
                     ? orders_->create(command, stock, message)
                     : orders_->cancel(command.id, message);
             if (length != 0) {
-                const std::size_t size = soup::frame(packet, soup::PacketType::UnsequencedData,
-                                                     message, length);
-                if (order_port_->send(Channel::OrderEntry, packet, size)) {
+                if (session_->send(message, length, rdcycles())) {
                     tick_to_order_.record(rdcycles() - command.rx_tsc);
                 } else {
+                    // Not logged in: release the reserved exposure.
                     ExecReport failed;
-                    if (orders_->fail(command.id, failed)) publish(failed);
+                    if (orders_->fail(command.id, failed)) publish_report(failed);
                 }
             }
         }
 
         const std::size_t n = order_port_->rx_burst(burst, net::kMaxBurst);
-        for (std::size_t i = 0; i < n; ++i) {
-            // Replies are MoldUDP-like: 8-byte sequence, then a soup packet.
-            if (burst[i].length < 8) continue;
-            const SeqNum sequence = be::load64(burst[i].data);
-            if (sequence != next_reply) {
-                // A lost reply leaves order state unknown: stop trading.
-                ++order_gaps_;
-                risk_->kill();
-                T2T_LOG_ERROR("order reply gap: expected %llu got %llu", next_reply, sequence);
-            }
-            next_reply = sequence + 1;
-
-            soup::Packet p;
-            if (soup::parse(burst[i].data + 8, burst[i].length - 8u, p) == 0 ||
-                p.type != soup::PacketType::SequencedData)
-                continue;
-            ouch::Reply reply;
-            if (!ouch::decode(p.payload, p.length, reply)) continue;
-            ExecReport report;
-            if (orders_->on_reply(reply, report)) publish(report);
-        }
+        for (std::size_t i = 0; i < n; ++i)
+            session_->on_segment(burst[i].data, burst[i].length, now);
         order_port_->release();
         if (!worked && n == 0) cpu_relax();
     }
+    session_->logout();
 }
 
 // ---- reporting -------------------------------------------------------------
@@ -254,9 +246,12 @@ void Engine::print_report(std::FILE* out) const {
     std::fprintf(out, "queues             updates_dropped=%llu intents_dropped=%llu\n",
                  u(updates_dropped_), u(intents_dropped_));
     std::fprintf(out, "orders             sent=%llu accepted=%llu fills=%llu canceled=%llu "
-                      "rejected=%llu reply_gaps=%llu\n",
+                      "rejected=%llu\n",
                  u(orders.sent), u(orders.accepted), u(orders.fills), u(orders.canceled),
-                 u(orders.rejected), u(order_gaps_));
+                 u(orders.rejected));
+    std::fprintf(out, "session            logins=%llu next_sequence=%llu tcp_retransmits=%llu\n",
+                 u(session_->logins()), u(session_->next_sequence()),
+                 u(session_->tcp().retransmits()));
     std::fprintf(out, "risk               passed=%llu pnl=%.2f killed=%d\n", u(risk_->accepted()),
                  static_cast<double>(risk_->pnl()) / kPriceScale, risk_->killed() ? 1 : 0);
     for (int i = 1; i < static_cast<int>(risk::Reject::Count); ++i) {
