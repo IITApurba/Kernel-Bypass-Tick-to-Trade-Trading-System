@@ -13,7 +13,7 @@ latency, while keeping books correct when packets are lost.
  │ market generator │   feed B (ITCH) ──▶ │ feed → signal → risk │
  │ retransmit store │   snapshot      ──▶ │            ↓         │
  │ snapshot server  │ ◀── requests        │          order       │
- │ order matcher    │ ◀── OUCH orders ──  │                      │
+ │ order matcher    │ ◀── OUCH/TCP ─────  │                      │
  │                  │ ──  OUCH replies ─▶ └──────────┬───────────┘
  └──────────────────┘                          FIX drop copy
 ```
@@ -32,7 +32,7 @@ latency, while keeping books correct when packets are lost.
 | feed   | market-data port, arbitrator, books | receive, arbitrate, decode, update books, recover |
 | signal | strategy state | compute imbalance and microprice, raise intents |
 | risk   | exposure and limits | pre-trade checks, assign client order ids |
-| order  | order-entry port, order table, histograms | encode OUCH, send, apply replies |
+| order  | order-entry port, TCP and SoupBinTCP session, order table | encode OUCH, send, apply replies |
 
 Every mutable structure has one owner. Threads communicate only through
 single-producer single-consumer queues. The exceptions are the kill switch and
@@ -57,7 +57,8 @@ session start and read by the order thread.
 | Loss on one line | the other line fills it; no visible effect |
 | Loss on both lines | retransmission request, then snapshot; no new orders while books are stale |
 | Corrupt or partial snapshot | rejected by count and checksum, requested again |
-| Lost order reply | kill switch |
+| Lost order-entry segment | TCP retransmission |
+| Order session drops | reconnect, log in with next expected sequence, replay |
 | Loss limit breached | kill switch |
 
 ## Memory

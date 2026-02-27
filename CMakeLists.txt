@@ -44,8 +44,7 @@ add_library(t2t_core STATIC
   src/engine/options.cpp
   src/engine/pipeline.cpp
   src/sim/exchange.cpp
-  src/sim/market_gen.cpp
-)
+  src/sim/market_gen.cpp)
 
 target_include_directories(t2t_core PUBLIC include)
 target_compile_options(t2t_core PUBLIC -Wall -Wextra -Wpedantic -fno-strict-aliasing)

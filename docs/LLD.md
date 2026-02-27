@@ -57,7 +57,7 @@ Heartbeats carry the next sequence, which exposes loss at the tail.
     └──────────── snapshot verified ───────────── Recovering
 ```
 
-Snapshot stream: `Begin{last_seq, count, request_id}`, `Order*`,
+Snapshot stream: `Begin{last_seq, count, request_id}`, `StockDirectory*`, `Order*`,
 `End{last_seq, count, checksum}`, numbered from 1. A hole in it, a count or
 checksum mismatch, or an image older than what is still parked causes a new
 request. After loading, parked packets after `last_seq` are replayed.
@@ -78,11 +78,23 @@ Checks in order: kill switch, sanity, quantity, notional, price collar,
 worst-case position, self-trade, open orders, gross notional, rate limit (GCRA).
 Passing reserves exposure; fills, cancels and rejects release it.
 
-## 10. Order entry (`order/`, `proto/ouch.*`, `proto/soup.*`)
+## 10. Order entry (`order/`, `session/`, `net/tcp.*`)
+
+OUCH 4.2 over SoupBinTCP over TCP. The TCP implementation is user-space and runs
+on the same `Port` as the market data, so the order path stays off the kernel.
+
+- **TCP:** three-way handshake, cumulative ACK, peer window, timeout and
+  triple-duplicate-ACK retransmission (go-back-N), FIN teardown. Out-of-order
+  segments are dropped. No congestion control or TCP options.
+- **SoupBinTCP:** login with requested sequence number, one-second heartbeats,
+  15-second silence timeout, reconnect and replay. The server stores every
+  sequenced message.
+- **On DPDK** order segments are sent as Ethernet/IPv4/TCP frames with checksums.
+  On shared memory the TCP segment is carried directly.
 
 Orders are immediate-or-cancel. Token = `T2` + 12-digit client id. Order states:
-`Free → PendingNew → Live → PendingCancel → Done`. Replies are
-`[u64 sequence][session packet]`.
+`Free → PendingNew → Live → PendingCancel → Done`. An order raised while the
+session is not logged in is rejected locally and its exposure released.
 
 ## 11. Latency measurement
 

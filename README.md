@@ -11,7 +11,7 @@ run over shared memory or DPDK.
 - **Reliability:** A/B line arbitration, gap detection, retransmission, snapshot recovery with checksum
 - **Books:** array price ladders with occupancy bitmaps, open-addressing order table, up to 8,191 symbols
 - **Pipeline:** feed, signal, risk and order threads joined by wait-free SPSC queues; pinning and huge pages
-- **Order entry:** OUCH 4.2 with session framing, FIX 4.2 drop copy
+- **Order entry:** OUCH 4.2 over SoupBinTCP on a user-space TCP stack, FIX 4.2 drop copy
 - **Tooling:** exchange simulator with configurable packet loss, ITCH file replay
 
 ## Build
@@ -28,6 +28,8 @@ scripts/build.sh -DT2T_WITH_DPDK=ON   # Linux with libdpdk installed
 ```sh
 scripts/run_demo.sh                                  # simulator + engine
 scripts/run_demo.sh sim.loss_a=0.05 sim.rate=200000  # override settings
+scripts/run_demo.sh --config=config/soak.conf         # 368M messages, 1% loss
+scripts/run_dpdk.sh                                  # Linux, DPDK memif ports
 ./build/t2t_replay file=<NASDAQ ITCH file>           # offline book build
 ```
 
@@ -47,17 +49,26 @@ src/           implementations, mirroring include/
 scripts/       build, demo, Linux host tuning
 ```
 
-## Status and limitations
+## Status
 
-- The code compiles with Apple Clang on arm64. It has **not been run or
-  tested**, and there are no unit tests or benchmarks.
-- **No performance figures have been measured.** Latency and loss-recovery
-  numbers must come from your own runs on the target hardware.
-- The DPDK backend has not been compiled (DPDK is Linux only here).
-- macOS has no hard CPU pinning or explicit huge pages; those paths take
-  effect on Linux.
-- OUCH runs over datagrams rather than TCP, and there is no login or resend
-  handshake: a lost order reply trips the kill switch.
+Checked with short local runs over shared memory on an Apple arm64 laptop
+(1.5-2M messages, 8,100 symbols, 1% loss per line): the engine's book checksum
+matched the simulator's, with zero book errors, through both retransmission and
+snapshot recovery. There is no test suite.
+
+### Design targets (not yet measured)
+
+| Target | How to measure |
+|--------|----------------|
+| p99 tick-to-order 15 µs (kernel UDP) to 5 µs (DPDK) | compare `transport=udp` and `dpdk` on tuned Linux |
+| 2 µs median tick-to-order | `tick-to-order` line of the engine report, pinned cores |
+| 0 book errors over 368M messages at 1% loss | `config/soak.conf` |
+
+### Limitations
+
+- The DPDK backend has **not been compiled or run** (DPDK needs Linux).
+- macOS has no hard CPU pinning or explicit huge pages.
+- The TCP stack is minimal and has only been exercised against this simulator.
 - The simulator's fills are simplified and do not consume published liquidity.
 
 ## Documentation
