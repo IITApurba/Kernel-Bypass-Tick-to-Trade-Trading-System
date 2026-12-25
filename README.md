@@ -1,75 +1,100 @@
 # Kernel-Bypass Tick-to-Trade Trading System
 
-A C++20 system that reads exchange market data, builds order books, evaluates a
-signal, checks risk and sends orders, with no system calls on the hot path when
-run over shared memory or DPDK.
+A C++20 trading system that covers the full path from an exchange's market-data
+packet to an outgoing order. It receives the feed, rebuilds the order books,
+evaluates a signal, checks risk and sends the order. An exchange simulator is
+included, so the whole loop runs on a single machine with no external services.
 
-## Features
+## How it works
 
-- **Transports:** shared-memory rings (default), DPDK poll-mode (Linux, optional), kernel UDP (baseline)
-- **Market data:** NASDAQ ITCH 5.0 over MoldUDP64, vector-shuffle decoding (NEON / SSSE3 / scalar)
-- **Reliability:** A/B line arbitration, gap detection, retransmission, snapshot recovery with checksum
-- **Books:** array price ladders with occupancy bitmaps, open-addressing order table, up to 8,191 symbols
-- **Pipeline:** feed, signal, risk and order threads joined by wait-free SPSC queues; pinning and huge pages
-- **Order entry:** OUCH 4.2 over SoupBinTCP on a user-space TCP stack, FIX 4.2 drop copy
-- **Tooling:** exchange simulator with configurable packet loss, ITCH file replay
-
-## Build
-
-Needs CMake 3.20+ and a C++20 compiler. No third-party libraries.
-
-```sh
-scripts/build.sh                      # default
-scripts/build.sh -DT2T_WITH_DPDK=ON   # Linux with libdpdk installed
+```
+                  ┌──────┐     ┌────────┐     ┌──────┐     ┌───────┐
+ market data ───▶ │ feed │ ──▶ │ signal │ ──▶ │ risk │ ──▶ │ order │ ───▶ exchange
+   (A and B)      └──────┘     └────────┘     └──────┘     └───────┘
 ```
 
-## Run
+The engine is a pipeline of four threads. Each owns its own state and passes
+work to the next through wait-free single-producer, single-consumer queues.
+Fills and rejects flow back so that every stage stays in step.
+
+## Infrastructure
+
+### Networking
+
+All traffic goes through one `Port` interface with three interchangeable
+backends: shared-memory rings (the default), DPDK poll-mode drivers for Linux,
+and ordinary kernel UDP. Shared memory and DPDK keep the kernel out of the data
+path. Order entry runs on the project's own user-space TCP stack, so orders can
+take the same route as market data.
+
+### Market-data feed
+
+- Decodes NASDAQ ITCH 5.0 carried over MoldUDP64, using NEON or SSSE3 vector
+  shuffles with a scalar fallback.
+- Arbitrates between the redundant A and B lines, dropping duplicates and
+  holding early packets until the gap before them is filled.
+- Recovers from loss on both lines by requesting retransmission, then falling
+  back to a checksummed snapshot. No new orders are sent while books are stale.
+
+### Order books
+
+Each symbol has a price ladder stored as an array, with a bitmap to find the
+next best level quickly. Individual orders live in a compact open-addressing
+hash table. Memory is allocated and pre-faulted at startup, on huge pages where
+available.
+
+### Strategy
+
+A liquidity-taking signal built from order-book imbalance and microprice. When
+both point strongly the same way and the spread is tight, it sends an
+immediate-or-cancel order. It is deliberately simple: its purpose is to drive
+the system end to end.
+
+### Risk
+
+Every order passes pre-trade checks before it leaves: size and notional limits,
+a price collar, position and exposure limits, self-trade prevention, rate
+limiting and a kill switch that trips on a loss limit.
+
+### Order entry
+
+Orders are encoded in OUCH 4.2 and carried over SoupBinTCP, with heartbeats,
+sequence-numbered replay and automatic reconnection. Execution reports can also
+be written out as a FIX 4.2 drop copy.
+
+### Exchange simulator
+
+Generates a market, publishes both feed lines with configurable packet loss,
+serves retransmissions and snapshots, and answers orders. A separate replay tool
+builds books from recorded ITCH files.
+
+## Getting started
+
+Requires CMake 3.20 or later and a C++20 compiler. The default build has no
+third-party dependencies.
 
 ```sh
-scripts/run_demo.sh                                  # simulator + engine
-scripts/run_demo.sh sim.loss_a=0.05 sim.rate=200000  # override settings
-scripts/run_demo.sh --config=config/soak.conf         # 368M messages, 1% loss
-scripts/run_dpdk.sh                                  # Linux, DPDK memif ports
-./build/t2t_replay file=<NASDAQ ITCH file>           # offline book build
+scripts/build.sh          # build
+scripts/run_demo.sh       # run the simulator and engine together
 ```
 
-At exit the engine prints feed, recovery, book, order, risk and latency figures.
-The simulator prints its reference book checksum; after a clean session with no
-feed loss left unrecovered, it should match the engine's.
+For the DPDK backend (Linux with libdpdk), build with
+`scripts/build.sh -DT2T_WITH_DPDK=ON` and run `scripts/run_dpdk.sh`. This backend
+has not yet been compiled or run.
 
-## Layout
+Settings live in [`config/t2t.conf`](config/t2t.conf), and any of them can be
+overridden on the command line.
+
+## Project layout
 
 ```
 apps/          engine, exchange simulator, replay tool
-config/        t2t.conf
-docs/          HLD.md, LLD.md
-include/t2t/   common, concurrency, sys, net, proto, simd,
-               book, feed, strategy, risk, order, engine, sim
-src/           implementations, mirroring include/
-scripts/       build, demo, Linux host tuning
+config/        configuration files
+docs/          design documents
+include/t2t/   headers, grouped by component
+src/           implementations
+scripts/       build, demo and Linux host tuning
 ```
-
-## Status
-
-Checked with short local runs over shared memory on an Apple arm64 laptop
-(1.5-2M messages, 8,100 symbols, 1% loss per line): the engine's book checksum
-matched the simulator's, with zero book errors, through both retransmission and
-snapshot recovery. There is no test suite.
-
-### Design targets (not yet measured)
-
-| Target | How to measure |
-|--------|----------------|
-| p99 tick-to-order 15 µs (kernel UDP) to 5 µs (DPDK) | compare `transport=udp` and `dpdk` on tuned Linux |
-| 2 µs median tick-to-order | `tick-to-order` line of the engine report, pinned cores |
-| 0 book errors over 368M messages at 1% loss | `config/soak.conf` |
-
-### Limitations
-
-- The DPDK backend has **not been compiled or run** (DPDK needs Linux).
-- macOS has no hard CPU pinning or explicit huge pages.
-- The TCP stack is minimal and has only been exercised against this simulator.
-- The simulator's fills are simplified and do not consume published liquidity.
 
 ## Documentation
 
